@@ -1,237 +1,202 @@
+"""Everything that talks to Spotify."""
 import json
 import os
-import alive_progress
-import ratelimit
+import time
+from pathlib import Path
+
 import requests
 import spotipy
-from spotipy.oauth2 import SpotifyOAuth
-from dotenv import load_dotenv
+from spotipy.cache_handler import CacheFileHandler
+from spotipy.exceptions import SpotifyException
+from spotipy.oauth2 import SpotifyOAuth, SpotifyOauthError
 
-load_dotenv()
+BASE_DIR = Path(__file__).resolve().parent
+LIBRARY_FILE = BASE_DIR / 'data' / 'library.json'
+SCOPE = 'user-library-read playlist-modify-private'
+MAX_WAIT_SECONDS = 30
+
+
+class PlaylistError(Exception):
+    """A problem with a message that can be shown to the user."""
+
+
+def chunks(items, size):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def empty_library():
+    return {'synced_at': None, 'genres_available': None, 'artists': {}, 'artist_images': {}, 'tracks': []}
+
+
+def image_url(item, width=300):
+    """The smallest image that is still at least `width` wide."""
+    images = sorted(item.get('images') or [], key=lambda i: i.get('width') or 0)
+    return next((i['url'] for i in images if (i.get('width') or 0) >= width), images[-1]['url'] if images else None)
+
 
 class PlaylistManager:
 
-    def __init__(self):
-        # Define your Spotify API credentials and settings
-        self.username = os.getenv('SPOTIFY_USERNAME')
-        client_id = os.getenv('SPOTIFY_CLIENT_ID')
-        client_secret = os.getenv('SPOTIFY_CLIENT_SECRET')
-        redirect_url = os.getenv('REDIRECT_URL')
-        scope = 'user-library-read playlist-modify-public playlist-modify-private user-library-modify'
-        self.lastfm_api_key = os.getenv('LASTFM_API_KEY')
-        self.sp = spotipy.Spotify(auth_manager=SpotifyOAuth(client_id=client_id,
-                                                            client_secret=client_secret,
-                                                            redirect_uri=redirect_url,
-                                                            scope=scope))
+    def __init__(self, client_id, client_secret, redirect_url, library_file=LIBRARY_FILE, client=None):
+        self.library_file = Path(library_file)
+        self.auth = SpotifyOAuth(
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uri=redirect_url,
+            scope=SCOPE,
+            cache_handler=CacheFileHandler(cache_path=str(BASE_DIR / '.cache')),
+            open_browser=False,
+        )
+        # Retries are handled in _call: spotipy would silently sleep for as long as
+        # Spotify asks, which can be hours.
+        self.sp = client or spotipy.Spotify(
+            auth_manager=self.auth, retries=0, status_retries=0, requests_timeout=15)
 
-    @ratelimit.limits(calls=10, period=1)
-    def get_user_songs(self):
-        # Get the user's saved tracks
-        saved_tracks = []
-        saved_track_uris = set()  # Maintain a set to check for duplicates
-        offset = 0  # Initialize the offset for pagination
+    # --- login ---------------------------------------------------------------
 
-        with alive_progress.alive_bar(100, force_tty=True) as bar:
-            while True:
-                results = self.sp.current_user_saved_tracks(limit=50, offset=offset)
-
-                if not results['items']:
-                    break  # No more tracks to fetch
-
-                for idx, item in enumerate(results['items']):
-                    track = item['track']
-                    track_uri = track['uri']
-
-                    # Check if the track URI is already in the set of saved URIs
-                    if track_uri not in saved_track_uris:
-                        saved_tracks.append({
-                            'track_name': track['name'],
-                            'artists': [artist['name'] for artist in track['artists']],
-                            'album_name': track['album']['name'],
-                            'release_date': track['album']['release_date'],
-                            'uri': track_uri
-                        })
-                        saved_track_uris.add(track_uri)  # Add the URI to the set
-
-                offset += len(results['items'])
-                bar()
-
-        # Save the list of saved tracks as a JSON file
-        json_filename = 'saved_tracks.json'
-        with open(json_filename, 'w', encoding='utf-8') as json_file:
-            json.dump(saved_tracks, json_file, ensure_ascii=False, indent=4)
-
-        print(f'Saved {len(saved_tracks)} tracks to {json_filename}')
-
-    @ratelimit.limits(calls=10, period=1)
-    def get_track_genre(self, track_name, artist_name, track_uri):
-        # Get the top tags for the track using the Last.fm API
+    def is_logged_in(self):
         try:
-            url = f'http://ws.audioscrobbler.com/2.0/?method=track.getInfo&api_key={self.lastfm_api_key}&artist={artist_name}&track={track_name}&format=json'
-            response = requests.get(url)
-            data = response.json()
-            if 'toptags' in data['track']:
-                return [tag['name'] for tag in data['track']['toptags']['tag']]
-            else:
-                return self.get_track_genre_from_spotify(track_uri)
-        except:
-            return self.get_track_genre_from_spotify(track_uri)
+            return self.auth.validate_token(self.auth.cache_handler.get_cached_token()) is not None
+        except SpotifyOauthError:
+            return False  # refresh token expired or revoked: log in again
 
-    @ratelimit.limits(calls=10, period=1)
-    def get_track_genre_from_spotify(self, track_uri):
-        # Fetch detailed information about the track using the Spotify API
-        track_info = self.sp.track(track_uri)
+    def login_url(self, state):
+        return self.auth.get_authorize_url(state=state)
 
-        if track_info:
-            # Extract genre information from the first artist's genres
-            artist_genres = self.sp.artist(track_info['artists'][0]['uri'])['genres']
-
-            if artist_genres:
-                return artist_genres
-            else:
-                return []
-        else:
-            print(f"Track information for {track_uri} not available.")
-            return []
-
-    @ratelimit.limits(calls=10, period=1)
-    def get_track_metadata(self, uri):
-        # Get the URI of the track you want to analyze
-        track_uri = uri
-
-        # Read existing JSON data or initialize as an empty list if the file doesn't exist
-        json_filename = 'track_info.json'
-        existing_data = []
-
+    def finish_login(self, code):
         try:
-            with open(json_filename, 'r', encoding='utf-8') as json_file:
-                existing_data = json.load(json_file)
+            self.auth.get_access_token(code, as_dict=False, check_cache=False)
+        except SpotifyOauthError as error:
+            raise PlaylistError(f'Spotify login failed: {error}') from error
+
+    # --- library -------------------------------------------------------------
+
+    def load_library(self):
+        try:
+            return json.loads(self.library_file.read_text(encoding='utf-8'))
         except FileNotFoundError:
-            pass
+            return empty_library()
 
-        # Check if the track URI is already in the existing data
-        if any(track_uri in track_data for track_data in existing_data):
-            return
+    def _save_library(self, library):
+        self.library_file.parent.mkdir(parents=True, exist_ok=True)
+        # Write to a second file first, so an interrupted sync cannot corrupt the library.
+        temporary = self.library_file.with_suffix('.tmp')
+        temporary.write_text(json.dumps(library, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(temporary, self.library_file)
 
-        # Fetch detailed information about the track using the Spotify API
-        track_info = self.sp.track(track_uri)
+    def sync_library(self, on_progress=lambda step, done, total: None):
+        """Fetch all saved tracks, plus the genres of artists we have not seen yet."""
+        tracks = self._fetch_saved_tracks(on_progress)
+        previous = self.load_library()
+        artists, images = previous['artists'], previous.get('artist_images', {})
+        needed = list(dict.fromkeys(a['id'] for t in tracks for a in t['artists'] if a['id']))
+        artists = {artist_id: artists[artist_id] for artist_id in needed if artist_id in artists}
+        genres_available = self._fetch_genres(needed, artists, images, on_progress)
+        self._fetch_missing_images(needed, images, on_progress)
 
-        if track_info:
-            # Fetch audio features for the track using the Spotify API
-            audio_features = self.sp.audio_features(track_uri)
+        library = {
+            'synced_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            'genres_available': genres_available,
+            'artists': artists,
+            'artist_images': {artist_id: images[artist_id] for artist_id in needed if artist_id in images},
+            'tracks': tracks,
+        }
+        self._save_library(library)
+        return library
 
-            if audio_features:
-                # Extract relevant information
-                info_dict = {
-                    'track_name': track_info['name'],
-                    'artist': [artist['name'] for artist in track_info['artists']],
-                    'album': track_info['album']['name'],
-                    'duration_ms': track_info['duration_ms'],
-                    'popularity': track_info['popularity'],
-                    'genre': self.get_track_genre(track_info['name'], track_info['artists'][0]['name'], track_uri),
-                    'audio_features': audio_features[0]  # Store all audio features
-                }
-
-                # Append the new information to the existing data
-                existing_data.append({track_uri: info_dict})
-
-                # Write the combined data back to the file
-                with open(json_filename, 'w', encoding='utf-8') as json_file:
-                    json.dump(existing_data, json_file, ensure_ascii=False, indent=4)
-
-            else:
-                print("Audio features not available for this track.")
-        else:
-            print("Track information not available.")
-
-    def createPlaylist(self, playlistName, playlistDescription, playlistPublic):
-        self.sp.user_playlist_create(self.sp.current_user()['id'], playlistName, public=playlistPublic,
-                                     collaborative=False, description=playlistDescription)
-
-    # TODO: method not working, need to fix
-    def addsongtoplaylist(self, playlistID, songURIs):
-        self.sp.playlist_add_items(playlistID, songURIs, 0)
-
-    def getPlaylists(self):
-        playlists = []
-        offset = 0  # Initialize the offset for pagination
-
+    def _fetch_saved_tracks(self, on_progress):
+        tracks = {}
+        offset = 0
         while True:
-            results = self.sp.current_user_playlists(limit=50, offset=offset)
-
-            if not results['items']:
-                break  # No more playlists to fetch
-
-            for playlist in results['items']:
-                playlists.append({
-                    'playlist_name': playlist['name'],
-                    'playlist_id': playlist['id']
+            page = self._call(self.sp.current_user_saved_tracks, limit=50, offset=offset)
+            for item in page['items']:
+                track = item.get('track')
+                # Local files and tracks Spotify no longer carries have no usable ID.
+                if not track or not track.get('id'):
+                    continue
+                album = track.get('album') or {}
+                tracks.setdefault(track['uri'], {
+                    'uri': track['uri'],
+                    'name': track['name'],
+                    'artists': [{'id': a.get('id'), 'name': a['name']} for a in track['artists']],
+                    'album': album.get('name') or '',
+                    'cover': image_url(album),
+                    'release_date': album.get('release_date') or '',
+                    'added_at': item.get('added_at') or '',
+                    'duration_ms': track.get('duration_ms') or 0,
                 })
-                print(playlist)
+            offset += len(page['items'])
+            on_progress('Loading saved songs', offset, page.get('total') or offset)
+            if not page['items'] or not page.get('next'):
+                return list(tracks.values())
 
-            offset += len(results['items'])
+    def _fetch_genres(self, needed, artists, images, on_progress):
+        """Fill `artists` and `images` in place. Returns False if Spotify sends no genre field at all."""
+        missing = [artist_id for artist_id in needed if artist_id not in artists]
+        done = 0
+        for batch in chunks(missing, 50):
+            found = [a for a in self._call(self.sp.artists, batch)['artists'] if a]
+            if found and not any('genres' in a for a in found):
+                return False
+            for artist in found:
+                artists[artist['id']] = artist.get('genres') or []
+                images[artist['id']] = image_url(artist, width=600)
+            done += len(batch)
+            on_progress('Loading artist genres', done, len(missing))
+        return True
 
-        print(playlists)
+    def _fetch_missing_images(self, needed, images, on_progress=lambda step, done, total: None):
+        """Photos for artists that were synced before the app stored photos."""
+        missing = [artist_id for artist_id in needed if artist_id not in images]
+        done = 0
+        for batch in chunks(missing, 50):
+            try:
+                found = [a for a in self._call(self.sp.artists, batch)['artists'] if a]
+            except PlaylistError:
+                return  # photos are optional, the next sync continues here
+            images.update(dict.fromkeys(batch))  # artists without a photo are not asked for again
+            images.update({a['id']: image_url(a, width=600) for a in found})
+            done += len(batch)
+            on_progress('Loading artist photos', done, len(missing))
+
+    # --- playlists -----------------------------------------------------------
+
+    def create_playlist(self, name, uris):
+        """Create a private playlist and return its URL."""
+        uris = list(dict.fromkeys(uris))
+        playlist = self._call(
+            self.sp.current_user_playlist_create, name, public=False,
+            description='Created with Spotify Playlist Generator')
+        url = playlist['external_urls']['spotify']
+        added = 0
+        try:
+            for batch in chunks(uris, 100):
+                self._call(self.sp.playlist_add_items, playlist['id'], batch)
+                added += len(batch)
+        except PlaylistError as error:
+            raise PlaylistError(
+                f'The playlist was created, but only {added} of {len(uris)} songs were added: '
+                f'{error} ({url})') from error
+        return url
+
+    # --- errors and rate limits ----------------------------------------------
 
     @staticmethod
-    def makeSongRecommendation():
-        with open('track_info.json', 'r', encoding='utf-8') as json_file:
-            data = json.load(json_file)
-
-        # Ask the user for desired genres (comma-separated)
-        desired_genres = input("Enter desired genres (comma-separated): ").split(",")
-
-        # Ask for the desired audio feature value ranges (divided by 100)
-        danceability_range = tuple(map(float, input("Enter the desired danceability range (min,max): ").split(",")))
-        energy_range = tuple(map(float, input("Enter the desired energy range (min,max): ").split(",")))
-        speechiness_range = tuple(map(float, input("Enter the desired speechiness range (min,max): ").split(",")))
-        acousticness_range = tuple(map(float, input("Enter the desired acousticness range (min,max): ").split(",")))
-        instrumentalness_range = tuple(
-            map(float, input("Enter the desired instrumentalness range (min,max): ").split(",")))
-        tempo_range = tuple(map(float, input("Enter the desired tempo range (min,max): ").split(",")))
-
-        # Divide the ranges by 100 to match the audio feature scales
-        danceability_range = tuple(val / 100 for val in danceability_range)
-        energy_range = tuple(val / 100 for val in energy_range)
-        speechiness_range = tuple(val / 100 for val in speechiness_range)
-        acousticness_range = tuple(val / 100 for val in acousticness_range)
-        instrumentalness_range = tuple(val / 100 for val in instrumentalness_range)
-
-        for track in data:
-            track_data = track[list(track.keys())[0]]
-
-            # Check if any of the desired genres match the track's genres
-            if any(desired_genre.strip().lower() in [genre.lower() for genre in track_data['genre']] for desired_genre
-                   in desired_genres):
-                # Check if audio feature values are within the desired range
-                if (
-                        danceability_range[0] <= track_data['audio_features']['danceability'] <= danceability_range[
-                    1] and
-                        energy_range[0] <= track_data['audio_features']['energy'] <= energy_range[1] and
-                        speechiness_range[0] <= track_data['audio_features']['speechiness'] <= speechiness_range[1] and
-                        acousticness_range[0] <= track_data['audio_features']['acousticness'] <= acousticness_range[
-                    1] and
-                        instrumentalness_range[0] <= track_data['audio_features']['instrumentalness'] <=
-                        instrumentalness_range[1] and
-                        tempo_range[0] <= track_data['audio_features']['tempo'] <= tempo_range[1]
-                ):
-                    print(track_data['track_name'])
-
-    def getPlaylist(self):
-        playlist_ids = []
-        offset = 0
-
-        while True:
-            results = self.sp.current_user_playlists(limit=50, offset=offset)
-
-            if not results['items']:
-                break  # No more playlists to fetch
-
-            for playlist in results['items']:
-                playlist_ids.append(playlist['id'])
-
-            offset += len(results['items'])
-
-        # Print the playlist IDs
-        for playlist_id in playlist_ids:
-            print(f"Playlist ID: {playlist_id}")
+    def _call(function, *args, **kwargs):
+        for attempt in range(4):
+            try:
+                return function(*args, **kwargs)
+            except SpotifyException as error:
+                wait = int((error.headers or {}).get('Retry-After') or 1)
+                if error.http_status == 429 and error.reason == 'QUOTA_EXCEEDED':
+                    raise PlaylistError('The Spotify API quota is used up. Try again later.') from error
+                if error.http_status == 429 and attempt < 3 and wait <= MAX_WAIT_SECONDS:
+                    time.sleep(wait)
+                    continue
+                if error.http_status == 429:
+                    raise PlaylistError(f'Spotify rate limit reached. Try again in {wait} seconds.') from error
+                raise PlaylistError(f'Spotify returned an error ({error.http_status}): {error.msg}') from error
+            except SpotifyOauthError as error:
+                raise PlaylistError('The Spotify login has expired. Please log in again.') from error
+            except requests.RequestException as error:
+                raise PlaylistError('Spotify could not be reached.') from error

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#15191d">
+  <title>Saved songs</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='motion.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='charts.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <span id="demo" class="muted" hidden>Demo data, not your library</span>
+    <span id="notice" class="muted" role="status"></span>
+    <a id="login" class="button silver" href="/login" hidden>Log in with Spotify</a>
+    <button id="sync" class="button" hidden>Sync</button>
+  </header>
+  <p id="error" role="alert" hidden></p>
+
+  <main>
+    <section class="hero">
+      <div id="wall" aria-hidden="true"></div>
+      <div class="hero-text" data-speed="-0.25">
+        <h1><span id="total" class="metal">0</span><span class="hero-sub">saved songs</span></h1>
+        <p id="hero-line"></p>
+      </div>
+    </section>
+
+    <div id="content" hidden>
+      <section class="block" id="families-section">
+        <div class="heading" data-reveal>
+          <h2 id="families-title"></h2>
+          <p>Select families to filter the whole page.</p>
+        </div>
+        <div id="families"></div>
+      </section>
+
+      <section class="scene" id="river-scene">
+        <div class="stage">
+          <div class="stage-head">
+            <div class="heading"><h2>Your taste over time</h2>
+              <p>Songs saved per quarter. Click a year, or drag to select a range.</p></div>
+            <div class="segmented" role="group" aria-label="Scale">
+              <button type="button" data-mode="songs" aria-pressed="true">Songs</button>
+              <button type="button" data-mode="share" aria-pressed="false">Share</button>
+            </div>
+          </div>
+          <div id="river" tabindex="0" role="application" aria-label="Timeline of saved songs by family. Arrow keys move, Enter selects the year."></div>
+          <details><summary>View as table</summary><div id="river-table" class="scroll glass"></div></details>
+        </div>
+      </section>
+
+      <section class="scene" id="eras-scene">
+        <div class="stage">
+          <div class="heading"><h2>Year by year</h2>
+            <p>Your top artist, and the genre that stood out.</p></div>
+          <div class="eras-window"><div id="eras"></div></div>
+        </div>
+      </section>
+
+      <section class="block">
+        <div class="heading" data-reveal>
+          <h2 id="genres-title"></h2>
+          <p>Sized by songs, grouped by family.</p>
+        </div>
+        <div id="bubbles"></div>
+        <details><summary>View all genres as a list</summary><div id="genre-list"></div></details>
+      </section>
+
+      <section class="block" id="artists-section">
+        <div id="lead"></div>
+        <ol id="artists"></ol>
+      </section>
+
+      <section class="block pair">
+        <div class="panel">
+          <div class="heading" data-reveal><h2>When it came out</h2><p>Songs by release year</p></div>
+          <div id="release"></div>
+        </div>
+        <div class="panel">
+          <div class="heading" data-reveal><h2>When you press save</h2><p>Songs by hour of day</p></div>
+          <div id="dial"></div>
+        </div>
+      </section>
+
+      <section class="block" id="songs-section">
+        <div class="heading"><h2>Make it a playlist</h2><p>Remove what doesn't fit, then save the rest.</p></div>
+        <div class="song-tools">
+          <input id="search" type="search" placeholder="Search song, artist or album" aria-label="Search">
+          <button id="toggle-all" class="button" type="button"></button>
+        </div>
+        <ul id="songs" class="panel"></ul>
+        <button id="more-songs" class="button" type="button" hidden></button>
+      </section>
+    </div>
+  </main>
+
+  <form id="dock" class="glass hidden">
+    <div id="chips"></div>
+    <p id="result" role="status" hidden></p>
+    <div class="dock-main">
+      <strong id="count"></strong>
+      <input id="name" maxlength="100" required placeholder="Playlist name" aria-label="Playlist name">
+      <button id="create" class="button primary">Create playlist</button>
+    </div>
+  </form>
+  <div id="tooltip" class="glass" hidden></div>
+</body>
+</html>

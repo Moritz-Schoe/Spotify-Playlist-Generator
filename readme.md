@@ -1,55 +1,56 @@
 # 🎵 Spotify Playlist Generator from saved songs
-**DISCLAIMER**: The project is currently under development and is **not fully functional**. Key issues are adressed later.
 
-The aim of this project is to offer a Python-based solution for generating a Spotify playlist from "saved songs" based on user preferences.
+A small local web app that shows what is in your saved Spotify songs and turns any
+selection into a playlist.
 
-Ultimately this could be utilized to automatically sort saved songs into playlists based on genre, mood, etc.
+- One scroll from top to bottom: genre families, your taste over time, a card per year, genre
+  bubbles, top artists, release years and the hours at which you save songs
+- Select anything (a family, a genre, an artist, a decade, a time range) and the whole page follows
+- Save the selection as a private Spotify playlist
 
+## Getting started
 
-## Getting Started
+Requires Python 3.10 or newer.
 
-To use this project, follow these steps:
-
-### Prerequisites
-
-- Python 3.x
-- `requirements.txt` contains necessary Python packages. Install them via: pip install -r requirements.txt
-
-### Setup
-
-1. Clone the repository
-2. Create a `.env` file in the root directory and add your API credentials:
-
-```plaintext
-SPOTIFY_USERNAME=your_spotify_username
-SPOTIFY_CLIENT_ID=your_spotify_client_id
-SPOTIFY_CLIENT_SECRET=your_spotify_client_secret
-LASTFM_API_KEY=your_lastfm_api_key
-REDIRECT_URL=your_redirect_url
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python main.py --demo
 ```
 
-## How to navigate this project
+`--demo` uses made-up songs and needs no Spotify account.
 
-The project is divided into three main parts:
+### Use your own library
 
-1. **PlaylistManager.py**: Contains the PlaylistManager class, enabling interaction with Spotify playlists and tracks.
+1. Open your app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard)
+   (the app owner needs Spotify Premium).
+2. Add the redirect URI `http://127.0.0.1:8888/callback`. `localhost` is not accepted.
+3. Copy `.env.example` to `.env` and fill in the client ID and secret.
+4. Run `.venv/bin/python main.py`, log in, and click **Sync library**.
 
-2. **BasicDataAnalysis.py**: Includes tools and methods for basic data analysis of favorite songs' data.
+Your library is stored in `data/`, the login token in `.cache`. Git ignores both.
 
-3. **main.py**: The main script to execute and demonstrate various project functionalities.
+## Project structure
 
-4. **.env**: Configuration file used for storing sensitive credentials like API keys using environment variables. This file is ignored by Git.
+| File | Purpose |
+|---|---|
+| `main.py` | Starts the app |
+| `PlaylistManager.py` | Spotify login, sync and playlists |
+| `BasicDataAnalysis.py` | Filters and statistics |
+| `genres.py` | Maps several hundred Spotify genres to eight families |
+| `webapp.py`, `templates/`, `static/` | Web app |
+| `demo.py` | Made-up demo library |
+| `tests/` | Tests: `pip install pytest`, then `python -m pytest` |
 
-5. **saved_tracks.json**: A JSON file containing information about saved tracks fetched from Spotify.
+## Genre families
 
-6. **track_info.json**: A JSON file storing detailed metadata about tracks obtained during the execution of the script.
+Every song gets exactly one family, so shares add up to 100%. It is the most common family among
+the genres of the song's first artist who has any. German hip-hop is separate from other hip-hop.
+To move a genre, edit `EXACT` in `genres.py` and restart the app.
 
-7. **requirements.txt**: Lists all Python dependencies required by the project. Install these dependencies using `pip install -r requirements.txt`.
+## Limitations
 
-
-
-## Key Issues
-- Spotify API does not provide genre information for tracks. This is a key issue for this project as it is not possible to sort songs into playlists based on genre.
-- The current workaround is to use the LastFM API to get genre information for tracks. However, this is not ideal as data is not always reliable and sometimes not available at all.
-- The method addsongtoplaylist in PlaylistManager,py is currently not working. There seems to be an issue in the API. The current workaround is to print the song and artist names and manually add them to a playlist.
-
+- Spotify has no genres per song. The app uses the genres of a song's artists, and some
+  artists have none. If Spotify sends no genre data at all, the app says so.
+- Mood filters (danceability, energy, ...) are gone because Spotify restricted audio features.
+- Local files in your library are skipped, since they cannot be added through the API.
